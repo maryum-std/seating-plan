@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Exam Seating Plan</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    
+    <style>
+        :root { --primary: #2563eb; --bg: #f8fafc; --card: #ffffff; --text-main: #1e293b; --text-sub: #64748b; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); margin: 0; padding: 20px; color: var(--text-main); }
+        .container { max-width: 600px; margin: 0 auto; }
+        
+        .header { text-align: center; margin-bottom: 30px; }
+        .header h1 { margin: 0; color: var(--primary); font-size: 1.8rem; }
+        
+        .search-box { position: relative; margin-bottom: 25px; }
+        input { width: 100%; padding: 16px 20px; border: 2px solid #e2e8f0; border-radius: 12px; font-size: 16px; outline: none; box-sizing: border-box; transition: 0.3s; background: white; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
+        input:focus { border-color: var(--primary); box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1); }
+        
+        #status { text-align: center; font-size: 0.9rem; color: var(--text-sub); margin-bottom: 20px; padding: 10px; background: #fff; border-radius: 8px; display: none; }
+        #status.visible { display: block; }
+        
+        .card { background: var(--card); padding: 20px; margin-bottom: 15px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.03); border-left: 5px solid var(--primary); animation: slideIn 0.3s ease-out; }
+        .card h3 { margin: 0 0 5px 0; font-size: 1.3rem; color: #333; }
+        
+        .student-id { font-weight: bold; font-size: 1.1rem; color: var(--primary); display: block; margin-bottom: 10px; }
+
+        .details-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 0.9rem; color: #444; margin-top: 12px; padding-top: 12px; border-top: 1px solid #eee; }
+        .detail-item { display: flex; flex-direction: column; }
+        .detail-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: #888; font-weight: bold; }
+        .detail-value { font-weight: 600; margin-top: 2px; }
+        
+        .room-highlight { background: #eff6ff; color: #1d4ed8; padding: 4px 8px; border-radius: 6px; display: inline-block; font-weight: bold; }
+        
+        .no-result { text-align: center; color: #dc2626; display: none; font-weight: 600; padding: 20px; background: white; border-radius: 10px; }
+        
+        @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>🏛️ Exam Seating</h1>
+        <p>Search by Name or Roll Number</p>
+    </div>
+
+    <div id="status" class="visible">Initializing...</div>
+
+    <div class="search-box">
+        <input type="text" id="searchInput" placeholder="🔍 Type Roll No (e.g. 25K-6044)..." disabled>
+    </div>
+
+    <div id="results"></div>
+    <div id="noResult" class="no-result">No student found matching that query.</div>
+</div>
+
+<script>
+    const PDF_FILENAME = "plan.pdf"; 
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+    let allStudents = [];
+    const statusEl = document.getElementById('status');
+    const searchInput = document.getElementById('searchInput');
+    const resultsDiv = document.getElementById('results');
+    const noResultDiv = document.getElementById('noResult');
+
+    // --- THE MEMORY SYSTEM ---
+    // This remembers the Teacher/Subject from the previous page
+    let context = {
+        teacher: "Unknown",
+        subject: "Unknown",
+        section: "Unknown",
+        room: "Unknown"
+    };
+
+    window.addEventListener('DOMContentLoaded', async () => {
+        try {
+            statusEl.innerText = "⏳ Loading Seating Plan PDF...";
+            
+            const loadingTask = pdfjsLib.getDocument(PDF_FILENAME);
+            const pdf = await loadingTask.promise;
+            
+            statusEl.innerText = `📖 Scanning ${pdf.numPages} pages...`;
+            
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                const items = textContent.items.map(item => item.str.trim()).filter(str => str.length > 0);
+                const fullPageText = items.join(" "); // For regex checks
+
+                // --- 1. INTELLIGENT HEADER PARSER ---
+
+                // Check if this is a "FULL HEADER" Page (Type A)
+                // Look for pattern: Code,Section (e.g., CS1002,BAI-1A) usually near the top
+                let foundFullHeader = false;
+                for (let k = 0; k < 20 && k < items.length; k++) {
+                    // Regex for Section Code: 2 Letters + 4 Digits + Comma (e.g., CS1002,BAI-1A)
+                    if (/^[A-Z]{2}\d{4}\s*,\s*[A-Z0-9-]+$/.test(items[k])) {
+                        
+                        // Found a FRESH header! Update Memory.
+                        foundFullHeader = true;
+                        const parts = items[k].split(',');
+                        context.section = parts[1].trim(); // e.g. BAI-1A
+                        
+                        // Based on your file structure:
+                        // Line k = Section
+                        // Line k+1 = Teacher (usually)
+                        // Line k+2 = Subject (usually)
+                        
+                        if (items[k+1]) context.teacher = items[k+1];
+                        if (items[k+2]) context.subject = items[k+2];
+                        
+                        // Search for Room nearby
+                        const roomMatch = fullPageText.match(/(AB\d+Room\w*\s?\d*|Lab\s?\d+|Auditorium)/i);
+                        if (roomMatch) context.room = roomMatch[0];
+                        
+                        break; 
+                    }
+                }
+
+                // If NO full header found, check for "SHORT HEADER" (Type B - Continuation Page)
+                // Pattern: Room 'Section' (e.g. AB1RoomE 1 'CS1002,BAI-1A')
+                if (!foundFullHeader) {
+                    const shortHeaderMatch = fullPageText.match(/'([A-Z]{2}\d{4}\s*,\s*[A-Z0-9-]+)'/);
+                    if (shortHeaderMatch) {
+                        const currentSection = shortHeaderMatch[1].split(',')[1].trim();
+                        
+                        // Update Room for this page
+                        const roomMatch = fullPageText.match(/(AB\d+Room\w*\s?\d*|Lab\s?\d+|Auditorium)/i);
+                        if (roomMatch) context.room = roomMatch[0];
+
+                        // CRITICAL LOGIC: 
+                        // If this page's section matches our Memory, keep the old Teacher/Subject!
+                        // If it's different, we reset (or just update section).
+                        if (context.section !== currentSection) {
+                            context.section = currentSection;
+                            // We don't know the teacher for this new section if it's a Type B page 
+                            // (unless we infer it, but usually Type A comes first).
+                            // Ideally, we keep the old values only if section matches.
+                        }
+                    }
+                }
+
+                // --- 2. EXTRACT STUDENTS (Using Context Memory) ---
+                
+                for (let j = 0; j < items.length; j++) {
+                    const item = items[j];
+                    
+                    // Look for Roll No (e.g. 25K-6044)
+                    if (/^\d{2}[A-Z]{1}-\d{4}$/.test(item)) {
+                        const rollNo = item;
+                        let name = "Unknown";
+
+                        // Smart lookahead for Name
+                        for (let k = 1; k <= 6; k++) {
+                            if (j + k >= items.length) break;
+                            const nextItem = items[j + k];
+                            
+                            if (/^\d+$/.test(nextItem)) continue; 
+                            if (nextItem.length <= 2) continue;   
+                            if (['Sign', 'Tick only', 'Declaration', 'MS', 'Page', 'Invigilator'].includes(nextItem)) continue;
+                            
+                            name = nextItem;
+                            break;
+                        }
+                        
+                        allStudents.push({ 
+                            roll: rollNo, 
+                            name: name, 
+                            room: context.room,
+                            section: context.section,
+                            subject: context.subject,
+                            teacher: context.teacher
+                        });
+                    }
+                }
+            }
+
+            statusEl.innerText = `✅ Ready. Loaded ${allStudents.length} students.`;
+            setTimeout(() => statusEl.style.display = 'none', 2000);
+            searchInput.disabled = false;
+            searchInput.focus();
+
+        } catch (error) {
+            console.error(error);
+            statusEl.innerText = `❌ Error: Could not load "plan.pdf".`;
+        }
+    });
+
+    searchInput.addEventListener('input', (e) => {
+        const query = e.target.value.toUpperCase().trim();
+        resultsDiv.innerHTML = "";
+        noResultDiv.style.display = "none";
+
+        if (query.length < 2) return; 
+
+        const matches = allStudents.filter(s => 
+            s.roll.includes(query) || 
+            s.name.toUpperCase().includes(query)
+        );
+
+        if (matches.length === 0) {
+            noResultDiv.style.display = "block";
+        } else {
+            matches.slice(0, 50).forEach(s => {
+                const div = document.createElement('div');
+                div.className = 'card';
+                div.innerHTML = `
+                    <h3>${s.name}</h3>
+                    <span class="student-id">🆔 ${s.roll}</span>
+                    
+                    <div class="details-grid">
+                        <div class="detail-item">
+                            <span class="detail-label">Room</span>
+                            <span class="detail-value room-highlight">${s.room}</span>
+                        </div>
+                        <div class="detail-item">
+                            <span class="detail-label">Section</span>
+                            <span class="detail-value">${s.section}</span>
+                        </div>
+                        <div class="detail-item">
+                            <span class="detail-label">Subject</span>
+                            <span class="detail-value">${s.subject}</span>
+                        </div>
+                        <div class="detail-item">
+                            <span class="detail-label">Teacher</span>
+                            <span class="detail-value">${s.teacher}</span>
+                        </div>
+                    </div>
+                `;
+                resultsDiv.appendChild(div);
+            });
+        }
+    });
+</script>
+
+</body>
+</html>
